@@ -1,0 +1,399 @@
+// services/postSearch.service.ts
+
+import { esClient } from "../esClient";
+import { POSTS_INDEX } from "../indices";
+import { buildEngagementScript } from "../utils/es/score";
+import { buildVisibilityFilter } from "../utils/es/visibility";
+import { buildMediaFilter, mapPostHit } from "../utils/es/media";
+
+// ===================== SEARCH POSTS =====================
+
+export async function searchPosts(options: {
+  q?: string;
+  following?: string[];
+  friendIds?: string[];
+  viewerId?: string;
+  isAdmin?: boolean;
+
+  hasMedia?: boolean;
+  mediaType?: string;
+  mediaTypes?: string[];
+
+  start?: number; // offset
+  limit?: number; // page size
+  size?: number; // backward compatible
+}) {
+  const {
+    q = "",
+    following = [],
+    friendIds = [],
+    viewerId,
+    isAdmin = false,
+    hasMedia,
+    mediaType,
+    mediaTypes,
+    start,
+    limit,
+    size: legacySize,
+  } = options;
+
+  const from = Math.max(0, start ?? 0);
+  const size = limit ?? legacySize ?? 20;
+
+  const baseQuery =
+    q.trim().length > 0
+      ? {
+          multi_match: {
+            query: q,
+            fields: [
+              "title^4",
+              "title.ngram^3",
+              "content^3",
+              "content.ngram^2",
+              "hashtags^5",
+              "hashtags.text^4",
+              "author_fullname",
+              "author_username",
+            ],
+          },
+        }
+      : { match_all: {} };
+
+  const visibilityFilter = buildVisibilityFilter(viewerId, isAdmin, friendIds);
+  const mediaFilter = buildMediaFilter({ hasMedia, mediaType, mediaTypes });
+
+  const filters: any[] = [];
+  if (visibilityFilter) filters.push(visibilityFilter);
+  if (mediaFilter) filters.push(mediaFilter);
+
+  const esQuery =
+    filters.length > 0
+      ? { bool: { must: baseQuery, filter: filters } }
+      : baseQuery;
+
+  const result = await esClient.search({
+    index: POSTS_INDEX,
+    from,
+    size,
+    query: {
+      function_score: {
+        query: esQuery,
+        functions: [
+          {
+            exp: {
+              created_at: { origin: "now", scale: "2d", decay: 0.5 },
+            },
+          },
+          {
+            script_score: {
+              script: buildEngagementScript(),
+            },
+          },
+          ...(following.length
+            ? [
+                {
+                  filter: { terms: { author_id: following } },
+                  weight: 1.5,
+                },
+              ]
+            : []),
+        ],
+        score_mode: "sum",
+        boost_mode: "sum",
+      },
+    },
+    highlight: {
+      pre_tags: ["<em>"],
+      post_tags: ["</em>"],
+      fields: {
+        title: {},
+        "title.ngram": {},
+        content: {},
+        "content.ngram": {},
+        hashtags: {},
+        "hashtags.text": {},
+      },
+    },
+  });
+
+  const total =
+    typeof result.hits.total === "number"
+      ? result.hits.total
+      : result.hits.total?.value ?? 0;
+
+  return {
+    from,
+    size,
+    total,
+    items: result.hits.hits.map((hit: any) => mapPostHit(hit, viewerId)),
+  };
+}
+
+// ===================== HOT FEED =====================
+export async function getHotFeed(options: {
+  following?: string[];
+  friendIds?: string[];
+  viewerId?: string;
+  isAdmin?: boolean;
+
+  hasMedia?: boolean;
+  mediaType?: string;
+  mediaTypes?: string[];
+
+  start?: number;
+  limit?: number;
+  size?: number;
+}) {
+  const {
+    following = [],
+    friendIds = [],
+    viewerId,
+    isAdmin = false,
+    hasMedia,
+    mediaType,
+    mediaTypes,
+    start,
+    limit,
+    size: legacySize,
+  } = options;
+
+  const from = Math.max(0, start ?? 0);
+  const size = limit ?? legacySize ?? 50;
+
+  const visibilityFilter = buildVisibilityFilter(viewerId, isAdmin, friendIds);
+  const mediaFilter = buildMediaFilter({ hasMedia, mediaType, mediaTypes });
+
+  const filters: any[] = [];
+  if (visibilityFilter) filters.push(visibilityFilter);
+  if (mediaFilter) filters.push(mediaFilter);
+
+  const baseQuery =
+    filters.length > 0
+      ? {
+          bool: {
+            must: { match_all: {} },
+            filter: filters,
+          },
+        }
+      : { match_all: {} };
+
+  const result = await esClient.search({
+    index: POSTS_INDEX,
+    from,
+    size,
+    query: {
+      function_score: {
+        query: baseQuery,
+        functions: [
+          // 👉 Ưu tiên bài mới (như cũ)
+          {
+            exp: {
+              created_at: { origin: "now", scale: "2d", decay: 0.5 },
+            },
+          },
+          // 👉 Điểm tương tác (như cũ)
+          {
+            script_score: {
+              script: buildEngagementScript(),
+            },
+          },
+          // 👉 Ưu tiên bài của người mình đang follow (như cũ)
+          ...(following.length
+            ? [
+                {
+                  filter: { terms: { author_id: following } },
+                  weight: 1.5,
+                },
+              ]
+            : []),
+          // 👉 ƯU TIÊN BÀI CỦA CHÍNH MÌNH TRONG 1 NGÀY
+          ...(viewerId
+            ? [
+                {
+                  filter: {
+                    bool: {
+                      must: [
+                        { term: { author_id: viewerId } },
+                        { range: { created_at: { gte: "now-1d" } } },
+                      ],
+                    },
+                  },
+                  weight: 5, // tăng điểm khá mạnh, có thể chỉnh 3–10 tùy bạn
+                },
+              ]
+            : []),
+        ],
+        score_mode: "sum",
+        boost_mode: "sum",
+      },
+    },
+    highlight: {
+      pre_tags: ["<em>"],
+      post_tags: ["</em>"],
+      fields: {
+        title: {},
+        "title.ngram": {},
+        content: {},
+        "content.ngram": {},
+        hashtags: {},
+        "hashtags.text": {},
+      },
+    },
+  });
+
+  const total =
+    typeof result.hits.total === "number"
+      ? result.hits.total
+      : result.hits.total?.value ?? 0;
+
+  return {
+    from,
+    size,
+    total,
+    items: result.hits.hits.map((hit: any) => mapPostHit(hit, viewerId)),
+  };
+}
+
+// ===================== SEARCH BY HASHTAG =====================
+
+export async function searchByHashtag(
+  tag: string,
+  options?: {
+    viewerId?: string;
+    isAdmin?: boolean;
+    friendIds?: string[];
+
+    hasMedia?: boolean;
+    mediaType?: string;
+    mediaTypes?: string[];
+
+    start?: number;
+    limit?: number;
+    size?: number;
+  }
+) {
+  const raw = tag || "";
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { from: 0, size: 0, total: 0, items: [] };
+  }
+
+  const clean = trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
+
+  const viewerId = options?.viewerId;
+  const isAdmin = options?.isAdmin ?? false;
+  const friendIds = options?.friendIds ?? [];
+  const hasMedia = options?.hasMedia;
+  const mediaType = options?.mediaType;
+  const mediaTypes = options?.mediaTypes;
+  const from = Math.max(0, options?.start ?? 0);
+  const size = options?.limit ?? options?.size ?? 20;
+
+  const visibilityFilter = buildVisibilityFilter(viewerId, isAdmin, friendIds);
+  const mediaFilter = buildMediaFilter({ hasMedia, mediaType, mediaTypes });
+
+  const filters: any[] = [];
+  if (visibilityFilter) filters.push(visibilityFilter);
+  if (mediaFilter) filters.push(mediaFilter);
+
+  const boolQuery: any = {
+    must: {
+      term: { hashtags: clean.toLowerCase() },
+    },
+  };
+
+  if (filters.length > 0) {
+    boolQuery.filter = filters;
+  }
+
+  const result = await esClient.search({
+    index: POSTS_INDEX,
+    from,
+    size,
+    query: { bool: boolQuery },
+    highlight: {
+      pre_tags: ["<em>"],
+      post_tags: ["</em>"],
+      fields: {
+        title: {},
+        "title.ngram": {},
+        content: {},
+        "content.ngram": {},
+        hashtags: {},
+        "hashtags.text": {},
+      },
+    },
+  });
+
+  const total =
+    typeof result.hits.total === "number"
+      ? result.hits.total
+      : result.hits.total?.value ?? 0;
+
+  return {
+    from,
+    size,
+    total,
+    items: result.hits.hits.map((hit: any) => mapPostHit(hit, viewerId)),
+  };
+}
+
+// ===================== GET POST BY ID =====================
+
+export async function getPostById(
+  postId: string,
+  options?: {
+    viewerId?: string;
+    isAdmin?: boolean;
+    friendIds?: string[];
+
+    hasMedia?: boolean;
+    mediaType?: string;
+    mediaTypes?: string[];
+  }
+) {
+  const viewerId = options?.viewerId;
+  const isAdmin = options?.isAdmin ?? false;
+  const friendIds = options?.friendIds ?? [];
+  const hasMedia = options?.hasMedia;
+  const mediaType = options?.mediaType;
+  const mediaTypes = options?.mediaTypes;
+
+  const visibilityFilter = buildVisibilityFilter(viewerId, isAdmin, friendIds);
+  const mediaFilter = buildMediaFilter({ hasMedia, mediaType, mediaTypes });
+
+  const filters: any[] = [{ term: { id: postId } }];
+  if (visibilityFilter) filters.push(visibilityFilter);
+  if (mediaFilter) filters.push(mediaFilter);
+
+  const result = await esClient.search({
+    index: POSTS_INDEX,
+    size: 1,
+    query: {
+      bool: {
+        filter: filters,
+      },
+    },
+    highlight: {
+      pre_tags: ["<em>"],
+      post_tags: ["</em>"],
+      fields: {
+        title: {},
+        "title.ngram": {},
+        content: {},
+        "content.ngram": {},
+        hashtags: {},
+        "hashtags.text": {},
+      },
+    },
+  });
+
+  if (!result.hits.hits.length) {
+    return { found: false, item: null };
+  }
+
+  return {
+    found: true,
+    item: mapPostHit(result.hits.hits[0], viewerId),
+  };
+}

@@ -5,6 +5,8 @@ import {
   getHotFeed,
   searchByHashtag,
   getPostById,
+  searchOwnPosts,
+  searchPostsByUserId,
 } from "../services/postSearch.service";
 import { getAuthContext } from "../utils/authContext";
 import { verifyToken } from "../middleware/jwt";
@@ -114,11 +116,9 @@ router.get("/search/users/suggest", async (req, res) => {
 router.get("/search/posts", async (req, res) => {
   try {
     const q = ((req.query.q as string) || "").trim();
-    const following = parseCsv(req.query.following as string);
-    const friendIds = parseCsv(req.query.friends as string);
 
-    const start = req.query.start ? Number(req.query.start) : undefined;
-    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+    const start = req.query.start ? Number(req.query.start) : 0;
+    const limit = req.query.limit ? Number(req.query.limit) : 20;
 
     const hasMedia =
       typeof req.query.hasMedia !== "undefined"
@@ -129,6 +129,54 @@ router.get("/search/posts", async (req, res) => {
     const mediaTypes = parseCsv(req.query.mediaTypes as string);
 
     const { viewerId, isAdmin } = getAuthContext(req);
+
+    const onlyMe = parseBool(req.query.onlyMe);
+    const userId = (req.query.userId as string) || undefined;
+
+    // ===============================
+    // 1) 🔵 Search bài viết của chính mình
+    // ===============================
+    if (onlyMe && viewerId) {
+      const data = await searchOwnPosts({
+        q,
+        viewerId,
+        start,
+        limit,
+        hasMedia,
+        mediaType,
+        mediaTypes: mediaTypes.length ? mediaTypes : undefined,
+      });
+
+      return res.json(data);
+    }
+
+    // ===============================
+    // 2) 🟢 Search bài viết theo userId
+    // ===============================
+    if (userId) {
+      const friendIds = parseCsv(req.query.friends as string);
+
+      const data = await searchPostsByUserId({
+        q,
+        userId,
+        viewerId,
+        friendIds,
+        isAdmin,
+        start,
+        limit,
+        hasMedia,
+        mediaType,
+        mediaTypes: mediaTypes.length ? mediaTypes : undefined,
+      });
+
+      return res.json(data);
+    }
+
+    // ===============================
+    // 3) 🔥 Search bài viết toàn hệ thống (Global Feed)
+    // ===============================
+    const following = parseCsv(req.query.following as string);
+    const friendIds = parseCsv(req.query.friends as string);
 
     const data = await searchPosts({
       q,
@@ -158,6 +206,7 @@ router.get("/search/posts", async (req, res) => {
  */
 router.get("/search/hot", async (req, res) => {
   try {
+    const userId = req.query.userId as string | undefined;
     const following = parseCsv(req.query.following as string);
     const friendIds = parseCsv(req.query.friends as string);
 
@@ -176,7 +225,7 @@ router.get("/search/hot", async (req, res) => {
     const data = await getHotFeed({
       following,
       friendIds,
-      viewerId,
+      viewerId: userId || viewerId,
       isAdmin,
       start,
       limit,

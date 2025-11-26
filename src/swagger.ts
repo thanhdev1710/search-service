@@ -10,7 +10,7 @@ const swaggerDefinition = {
   },
   servers: [
     {
-      url: "http://localhost:4002",
+      url: "https://localhost:4002",
       description: "Local SearchService",
     },
   ],

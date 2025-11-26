@@ -47,7 +47,7 @@ async function waitForEs() {
     const port = Number(process.env.PORT || 4002);
     app.listen(port, () => {
       console.log(`SearchService listening on ${port}`);
-      console.log(`📖 Swagger UI: http://localhost:${port}/docs`);
+      console.log(`📖 Swagger UI: https://localhost:${port}/docs`);
     });
   } catch (err) {
     console.error("❌ SearchService startup failed:", err);

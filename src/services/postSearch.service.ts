@@ -397,3 +397,204 @@ export async function getPostById(
     item: mapPostHit(result.hits.hits[0], viewerId),
   };
 }
+
+// ===================== SEARCH OWN POSTS =====================
+
+export async function searchOwnPosts(options: {
+  q?: string;
+  viewerId: string;
+
+  hasMedia?: boolean;
+  mediaType?: string;
+  mediaTypes?: string[];
+
+  start?: number;
+  limit?: number;
+}) {
+  const {
+    q = "",
+    viewerId,
+    hasMedia,
+    mediaType,
+    mediaTypes,
+    start = 0,
+    limit = 20,
+  } = options;
+
+  const filters: any[] = [
+    { term: { author_id: viewerId } }, // chỉ bài viết của mình
+  ];
+
+  // media filter (nếu có)
+  const mediaFilter = buildMediaFilter({ hasMedia, mediaType, mediaTypes });
+  if (mediaFilter) filters.push(mediaFilter);
+
+  const mustQueries: any[] = [];
+
+  if (q.trim().length > 0) {
+    mustQueries.push({
+      multi_match: {
+        query: q,
+        fields: [
+          "title^4",
+          "title.ngram^3",
+          "content^3",
+          "content.ngram^2",
+          "hashtags^5",
+          "hashtags.text^4",
+          "author_fullname",
+          "author_username",
+        ],
+      },
+    });
+  } else {
+    mustQueries.push({ match_all: {} });
+  }
+
+  const esQuery = {
+    bool: {
+      must: mustQueries,
+      filter: filters,
+    },
+  };
+
+  const result = await esClient.search({
+    index: POSTS_INDEX,
+    from: start,
+    size: limit,
+
+    sort: [
+      { created_at: { order: "desc" } }, // 🔥 SORT BÀI MỚI NHẤT
+    ],
+
+    query: esQuery,
+    highlight: {
+      pre_tags: ["<em>"],
+      post_tags: ["</em>"],
+      fields: {
+        title: {},
+        "title.ngram": {},
+        content: {},
+        "content.ngram": {},
+        hashtags: {},
+        "hashtags.text": {},
+      },
+    },
+  });
+
+  return {
+    from: start,
+    size: limit,
+    total: result.hits.total,
+    items: result.hits.hits.map((hit) => mapPostHit(hit, viewerId)),
+  };
+}
+
+// ===================== SEARCH POSTS BY USER =====================
+
+export async function searchPostsByUserId(options: {
+  q?: string;
+  userId: string;
+  viewerId?: string;
+  isAdmin?: boolean;
+
+  hasMedia?: boolean;
+  mediaType?: string;
+  mediaTypes?: string[];
+
+  friendIds?: string[];
+
+  start?: number;
+  limit?: number;
+}) {
+  const {
+    q = "",
+    userId,
+    viewerId,
+    isAdmin = false,
+    friendIds = [],
+    hasMedia,
+    mediaType,
+    mediaTypes,
+    start = 0,
+    limit = 20,
+  } = options;
+
+  const isOwner = viewerId === userId;
+
+  const filters: any[] = [{ term: { author_id: userId } }];
+
+  // visibility filter nếu không phải chủ profile
+  if (!isOwner) {
+    const visibilityFilter = buildVisibilityFilter(
+      viewerId,
+      isAdmin,
+      friendIds
+    );
+    if (visibilityFilter) filters.push(visibilityFilter);
+  }
+
+  // media filter
+  const mediaFilter = buildMediaFilter({ hasMedia, mediaType, mediaTypes });
+  if (mediaFilter) filters.push(mediaFilter);
+
+  const mustQueries: any[] = [];
+
+  if (q.trim().length > 0) {
+    mustQueries.push({
+      multi_match: {
+        query: q,
+        fields: [
+          "title^4",
+          "title.ngram^3",
+          "content^3",
+          "content.ngram^2",
+          "hashtags^5",
+          "hashtags.text^4",
+          "author_fullname",
+          "author_username",
+        ],
+      },
+    });
+  } else {
+    mustQueries.push({ match_all: {} });
+  }
+
+  const esQuery = {
+    bool: {
+      must: mustQueries,
+      filter: filters,
+    },
+  };
+
+  const result = await esClient.search({
+    index: POSTS_INDEX,
+    from: start,
+    size: limit,
+
+    sort: [
+      { created_at: { order: "desc" } }, // 🔥 SORT BÀI MỚI NHẤT
+    ],
+
+    query: esQuery,
+    highlight: {
+      pre_tags: ["<em>"],
+      post_tags: ["</em>"],
+      fields: {
+        title: {},
+        "title.ngram": {},
+        content: {},
+        "content.ngram": {},
+        hashtags: {},
+        "hashtags.text": {},
+      },
+    },
+  });
+
+  return {
+    from: start,
+    size: limit,
+    total: result.hits.total,
+    items: result.hits.hits.map((hit) => mapPostHit(hit, viewerId)),
+  };
+}

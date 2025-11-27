@@ -2,12 +2,14 @@
 
 import { esClient } from "../esClient";
 import { POSTS_INDEX } from "../indices";
-import { buildEngagementScript } from "../utils/es/score";
+import {
+  buildEngagementScript,
+  buildFacebookScoreScript,
+} from "../utils/es/score";
 import { buildVisibilityFilter } from "../utils/es/visibility";
 import { buildMediaFilter, mapPostHit } from "../utils/es/media";
 
 // ===================== SEARCH POSTS =====================
-
 export async function searchPosts(options: {
   q?: string;
   following?: string[];
@@ -184,29 +186,16 @@ export async function getHotFeed(options: {
     query: {
       function_score: {
         query: baseQuery,
+
         functions: [
-          // 👉 Ưu tiên bài mới (như cũ)
-          {
-            exp: {
-              created_at: { origin: "now", scale: "2d", decay: 0.5 },
-            },
-          },
-          // 👉 Điểm tương tác (như cũ)
+          // ⭐ Score chính: Facebook ranking (engagement + recency)
           {
             script_score: {
-              script: buildEngagementScript(),
+              script: buildFacebookScoreScript(),
             },
           },
-          // 👉 Ưu tiên bài của người mình đang follow (như cũ)
-          ...(following.length
-            ? [
-                {
-                  filter: { terms: { author_id: following } },
-                  weight: 1.5,
-                },
-              ]
-            : []),
-          // 👉 ƯU TIÊN BÀI CỦA CHÍNH MÌNH TRONG 1 NGÀY
+
+          // ⭐ Ưu tiên bài của chính mình (24h)
           ...(viewerId
             ? [
                 {
@@ -214,19 +203,41 @@ export async function getHotFeed(options: {
                     bool: {
                       must: [
                         { term: { author_id: viewerId } },
-                        { range: { created_at: { gte: "now-1d" } } },
+                        { range: { created_at: { gte: "now-24h" } } },
                       ],
                     },
                   },
-                  weight: 5, // tăng điểm khá mạnh, có thể chỉnh 3–10 tùy bạn
+                  weight: 15,
+                },
+              ]
+            : []),
+
+          // ⭐ Ưu tiên bạn bè (friendIds)
+          ...(friendIds.length
+            ? [
+                {
+                  filter: { terms: { author_id: friendIds } },
+                  weight: 10,
+                },
+              ]
+            : []),
+
+          // ⭐ Ưu tiên người follow
+          ...(following.length
+            ? [
+                {
+                  filter: { terms: { author_id: following } },
+                  weight: 5,
                 },
               ]
             : []),
         ],
+
         score_mode: "sum",
         boost_mode: "sum",
       },
     },
+
     highlight: {
       pre_tags: ["<em>"],
       post_tags: ["</em>"],
